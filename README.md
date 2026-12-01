@@ -1,4 +1,4 @@
-# EveryLogs - Zero-config global middleware to log every HTTP request activity in Laravel.
+# Zero-config global middleware to log every HTTP request activity in Laravel.
 
 EveryLogs is Laravel middleware that records HTTP request activity in the configurable `ng_everylogs` database table.
 
