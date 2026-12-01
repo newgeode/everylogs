@@ -1,0 +1,36 @@
+{
+    "name": "newgeode/everylogs",
+    "description": "Zero-config global middleware to log every HTTP request activity in Laravel.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "laravel",
+        "everylogs",
+        "activity",
+        "logs"
+    ],
+    "authors": [
+        {
+            "name": "New Geode"
+        }
+    ],
+    "require": {
+        "php": "^8.1",
+        "illuminate/support": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/http": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/database": "^10.0|^11.0|^12.0|^13.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "NewGeode\\EveryLogs\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "NewGeode\\EveryLogs\\EveryLogsServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable"
+}
