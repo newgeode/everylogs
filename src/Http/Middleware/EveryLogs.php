@@ -33,9 +33,11 @@ class EveryLogs
 
         if(config('everylogs.enabled', true)){
 
-            $rid_enabled = config('everylogs.log_request_id', true);
+            $rid_enabled = config('everylogs.log_request_id', false);
+           
+            $request_id = null;
 
-            if($rid_enabled == true){
+            if($rid_enabled){
                 $incoming = $request->header('X-Request-ID');
                 $request_id = ($incoming && Str::isUuid($incoming)) ? $incoming : (string) Str::uuid();
                 
@@ -44,7 +46,9 @@ class EveryLogs
 
             $response = $next($request);
 
-            $response->headers->set('Accept-CH', 'Sec-CH-UA-Platform-Version');
+            if(config('everylogs.accept_client_hints', false)){
+                $response->headers->set('Accept-CH', 'Sec-CH-UA-Platform-Version');
+            }
 
             if($rid_enabled == true){
                 $response->headers->set('X-Request-ID', $request_id);
@@ -67,23 +71,25 @@ class EveryLogs
 
         if(!config('everylogs.enabled', true)){ return; }
 
-        // Skip ignored paths (e.g., debugbar, telescope, health checks)
-        foreach(config('everylogs.ignore_paths', []) as $pattern){
+        $ig_path = config('everylogs.ignore_paths', []);
+        $ignore = is_string($ig_path) ? array_map('trim', explode(',', $ig_path)) : $ig_path;
+        foreach($ignore as $pattern){
             if($request->is($pattern)){ return; }
         }
 
         try{
 
             $ip = $request->ip();
-            $location = null;
-            $geolocation = null;
+            $location = null; $geolocation = null;
             
-            $new_ipinfo = New IPinfo();
-            $lookup = $new_ipinfo->lookup($ip);
-            if($lookup['status'] == 200){
-                if(isset($lookup['data'])){
-                    $geolocation = $lookup['data'];
-                    $location = data_get($lookup['data'], 'country') ?? data_get($lookup['data'], 'geo.country');
+            if(config('everylogs.ipinfo.enabled') == true){
+                $new_ipinfo = New IPinfo();
+                $lookup = $new_ipinfo->lookup($ip);
+                if($lookup['status'] == 200){
+                    if(isset($lookup['data'])){
+                        $geolocation = $lookup['data'];
+                        $location = data_get($lookup['data'], 'country') ?? data_get($lookup['data'], 'geo.country');
+                    }
                 }
             }
 
@@ -125,9 +131,9 @@ class EveryLogs
                 'method' => $request->method(),
                 'event' => $this->resolveEvent($request),
                 'url' => $this->filteredURL($request),
-                'path' => $request->getPathInfo(),
-                'route' => $request->route()->getName(),
-                'locale' => app()->getLocale(),
+                'path' => $this->safeLoggedPath($request),
+                'route' => $request->route()?->getName(),
+                'locale' => app()?->getLocale(),
                 'time_zone' => config('app.timezone'),
                 
                 'status' => $response->getStatusCode(),
@@ -139,8 +145,25 @@ class EveryLogs
             
             EVLModel::create($data);
             
-        }catch(Throwable $e){ Log::error($e); }
+        }catch(Throwable $e){
+            Log::channel(config('everylogs.error_logs_config.channel', 'everylogs'))->error($e);
+        }
 
+    }
+
+    /**
+     * Get a safe request path for logging.
+     *
+     * Uses the Laravel route URI template instead of actual URL parameters.
+     */
+    protected function safeLoggedPath(Request $request): string {
+
+        $route = $request->route();
+        if($route){
+            return '/' . ltrim($route->uri(), '/');
+        }
+
+        return '/[unmatched]';
     }
 
     /**
@@ -151,15 +174,18 @@ class EveryLogs
      */
     protected function filteredURL(Request $request): string {
 
-        $hidden = array_map(
-            fn (string $field): string => strtolower($field),
-            config('everylogs.hidden_fields', [])
-        );
+        $h_fields = config('everylogs.hidden_fields', []);
 
+        $hidden_fields = is_string($h_fields) ? array_map('trim', explode(',', $h_fields)) : $h_fields;
+        $hidden = array_map(fn ($field) => strtolower($field), $hidden_fields);
+
+        // Filter sensitive query parameters.
         $query = $this->filterSensitiveFields($request->query(), $hidden);
-        $baseURL = $request->url();
 
-        return $query ? $baseURL.'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986) : $baseURL;
+        // Use route template instead of actual URL path.
+        $baseURL = $request->getSchemeAndHttpHost().$this->safeLoggedPath($request);
+
+        return $query ? $baseURL . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) : $baseURL;
     }
 
 
@@ -175,9 +201,9 @@ class EveryLogs
             return null;
         }
 
-        $hidden = array_map(
-            fn (string $field): string => strtolower($field), config('everylogs.hidden_fields', [])
-        );
+        $h_fields = config('everylogs.hidden_fields', []);
+        $hidden_fields = is_string($h_fields) ? array_map('trim', explode(',', $h_fields)) : $h_fields;
+        $hidden = array_map(fn (string $field): string => strtolower($field), $hidden_fields);
 
         $input = $this->filterSensitiveFields($request->all(), $hidden);
 
@@ -186,9 +212,9 @@ class EveryLogs
 
     protected function filteredResponsePayload(array $response): ?array {
 
-        $hidden = array_map(
-            fn (string $field): string => strtolower($field), config('everylogs.hidden_fields', [])
-        );
+        $h_fields = config('everylogs.hidden_fields', []);
+        $hidden_fields = is_string($h_fields) ? array_map('trim', explode(',', $h_fields)) : $h_fields;
+        $hidden = array_map(fn (string $field): string => strtolower($field), $hidden_fields);
 
         $input = $this->filterSensitiveFields($response, $hidden);
 
@@ -204,21 +230,48 @@ class EveryLogs
      */
     protected function filterSensitiveFields(array $data, array $hidden): array {
 
-        foreach($data as $key => $value){
-            $normalizedKey = strtolower((string) $key);
+        // Normalize field names.
+        $normalize = static function ($key): string {
+            return strtolower(
+                preg_replace('/[^a-z0-9]/i', '', (string) $key)
+            );
+        };
 
-            if(in_array($normalizedKey, $hidden, true)){
+        $normalizedHidden = array_map($normalize, $hidden);
+
+        $sensitivePattern = '/(password|passwd|token|secret|authorization|apikey|privatekey|signingkey|encryptionkey|signature|otp|csrf|cookie|session|credential)/i';
+
+        foreach($data as $key => $value){
+
+            $normalizedKey = $normalize($key);
+
+            // Check configured fields and common sensitive keywords.
+            if(in_array($normalizedKey, $normalizedHidden, true) || preg_match($sensitivePattern, $normalizedKey)){
                 $data[$key] = '**********';
                 continue;
             }
 
+            // Recursively filter nested arrays.
             if(is_array($value)){
                 $data[$key] = $this->filterSensitiveFields($value, $hidden);
+                continue;
+            }
+
+            // Never serialize arbitrary objects or uploaded files.
+            if(is_object($value)){
+                $data[$key] = '[OBJECT REDACTED]';
+                continue;
+            }
+
+            // Avoid storing resource values.
+            if(is_resource($value)){
+                $data[$key] = '[RESOURCE REDACTED]';
             }
         }
 
         return $data;
     }
+
 
     /**
      * Resolve the event name based on the request's route action or method.

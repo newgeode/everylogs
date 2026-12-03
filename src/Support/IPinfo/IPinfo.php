@@ -2,16 +2,30 @@
 
 namespace NewGeode\EveryLogs\Support\IPinfo;
 
+use Illuminate\Contracts\Cache\Repository;
+
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\IpUtils;
 
+use Carbon\Carbon;
 use Throwable;
 
 class IPinfo
 {
+
+    /**
+     * Get the cache store instance based on the configured cache store in webguard.php.
+     *
+     * @return Repository
+     */
+    public function store(): Repository {
+        return Cache::store(config('everylogs.ipinfo.cache_config.default', 'everylogs_ipinfo'));
+    }
 
     /**
      * Check the configuration for the IPinfo service.
@@ -26,21 +40,20 @@ class IPinfo
             'message' => 'IPinfo service is disable.',
         ];
 
-        if(config('everylogs.ip_info.enabled') === false){
+        if(config('everylogs.ipinfo.enabled') === false){
             return [
                 'status' => 503,
                 'error' => $error,
             ];
         }
-
         
-        if(empty(config('everylogs.ip_info.token', ''))){
+        if(empty(config('everylogs.ipinfo.token', ''))){
             $status = 401;
             $error['title'] = 'Unauthorized';
             $error['message'] = 'IPinfo API token is missing or not configured.';
         }
 
-        $plan = config('everylogs.ip_info.plan', '');
+        $plan = config('everylogs.ipinfo.plan', '');
         if(empty($plan)){
             $status = 403;
             $error['title'] = 'Forbidden';
@@ -84,33 +97,45 @@ class IPinfo
                     ];
                 }else{
 
-                    $token = config('everylogs.ip_info.token', '');
+                    $token = config('everylogs.ipinfo.token', '');
 
                     $url = 'https://api.ipinfo.io';
-                    switch(config('everylogs.ip_info.plan', '')){
+                    switch(config('everylogs.ipinfo.plan', '')){
                         case 'lite': $url .= '/lite/'.$ip.'?token='.$token; break;
                         case 'core': case 'plus': case 'max': $url .= '/lookup/'.$ip.'?token='.$token; break;
                         case 'custom': $url = 'https://ipinfo.io/'.$ip.'?token='.$token; break;
                     }
-
-                    $request = Http::connectTimeout((int)config('everylogs.ip_info.connect_timeout', 2))->timeout((int)config('everylogs.ip_info.timeout', 5))->get($url);
-
-                    if($request->successful()){
-                        $response['status'] = $request->status();
-                        $response['data'] = $request->json();
-                    }else{
-                        $status = $request->status();
-
-                        $response = [
-                            'status' => $status,
-                            'error' => [
-                                'title' => Response::$statusTexts[$status] ?? 'Error',
-                                'message' => $request->json('error.message', 'IPinfo lookup failed.'),
-                            ],
-                        ];
+                    
+                    $send_response = true;
+                    $store_in_cache = config('everylogs.ipinfo.store_in_cache', true);
+                    if($store_in_cache == true){
+                        $cacheData = $this->getCache($ip);
+                        if(isset($cacheData['status']) && $cacheData['status'] == 200){
+                            $send_response = false;
+                            $response = $cacheData;
+                        }
                     }
-                }
 
+                    if($send_response == true){
+                        $request = Http::connectTimeout((int)config('everylogs.ipinfo.connect_timeout', 2))->timeout((int)config('everylogs.ipinfo.timeout', 5))->get($url);
+                        if($request->successful()){
+                            $response['status'] = $request->status();
+                            $response['data'] = $request->json();
+                            if($store_in_cache == true){ $this->storeCache($ip, $response); }
+                        }else{
+                            $status = $request->status();
+
+                            $response = [
+                                'status' => $status,
+                                'error' => [
+                                    'title' => Response::$statusTexts[$status] ?? 'Error',
+                                    'message' => $request->json('error.message', 'IPinfo lookup failed.'),
+                                ],
+                            ];
+                        }
+                    }
+
+                }
             }catch(Throwable $e){
                 $status = $e instanceof HttpExceptionInterface ? $e->getStatusCode() : 500;
                 $response['status'] = $status;
@@ -121,6 +146,10 @@ class IPinfo
             }
         }else{ $response = $check_config; }
 
+        if(isset($response['status']) && $response['status'] != 200){
+            Log::channel(config('everylogs.error_logs_config.channel', 'everylogs'))->error('IPinfo API ', $response);
+        }
+        
         return $response;
     }
 
@@ -142,7 +171,6 @@ class IPinfo
      */
     public function isBogon(string $ip): bool {
 
-        // Check if the IP address is in the range
         return IpUtils::checkIp($ip, $this->bogonNetworks);
     }
     
@@ -203,4 +231,48 @@ class IPinfo
         "2001:0:f000::/36",
         "2001:0:ffff:ffff::/64"
     ];
+
+    /**
+     * Get the next time IPinfo should be refreshed.
+     * 
+     * @return \Carbon\Carbon
+     */
+    public function getNextIpinfoRefreshTime(): Carbon {
+
+        $nowUtc = now((string) config('everylogs.ipinfo.cache_config.cache_refresh.timezone', 'UTC'));
+        $nextRefresh = $nowUtc->copy()->setTime(
+            (int) config('everylogs.ipinfo.cache_config.cache_refresh.hour', 16),
+            (int) config('everylogs.ipinfo.cache_config.cache_refresh.minute', 5),
+            (int) config('everylogs.ipinfo.cache_config.cache_refresh.second', 0)
+        );
+
+        if($nowUtc->greaterThanOrEqualTo($nextRefresh)){
+            $nextRefresh->addDay();
+        }
+
+        return $nextRefresh;
+    }
+
+    /**
+     * Store IPinfo data in cache.
+     *
+     * @param string $ip The IP address.
+     * @param array $data The IPinfo data.
+     * @return void
+     */
+    public function storeCache(string $ip, array $data): void {
+
+        $this->store()->put('everylogs:ipinfo:'.hash('sha256', $ip), $data, $this->getNextIpinfoRefreshTime());
+    }
+
+    /**
+     * Get IPinfo data from cache.
+     *
+     * @param string $ip The IP address.
+     * @return array|null
+     */
+    public function getCache(string $ip): ?array {
+    
+        return $this->store()->get('everylogs:ipinfo:'.hash('sha256', $ip));
+    }
 }

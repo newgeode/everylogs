@@ -2,8 +2,6 @@
 
 namespace NewGeode\EveryLogs\Support;
 
-use Illuminate\Support\Facades\Log;
-
 class DetectAgent
 {
     /**
@@ -276,6 +274,7 @@ class DetectAgent
      * @return array An associative array containing the browser name and version.
      */
     public static function detectBrowser(string $ua): array {
+
         foreach(self::$browserPatterns as $name => $pattern){
             if(preg_match($pattern, $ua, $match)){
                 return [

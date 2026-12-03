@@ -23,15 +23,18 @@ return new class extends Migration
 
             // Tracing & Identity
             $table->uuid('request_id')->nullable()->index();
-            $table->nullableMorphs('causer');
+
+            $table->string('causer_type')->nullable();
+            $table->string('causer_id')->nullable();
+            $table->index(['causer_type', 'causer_id']);
 
             // Client & Device
             $table->ipAddress('ip_address')->nullable();
-            $table->string('os', 50)->nullable();
-            $table->string('device', 50)->nullable();
-            $table->string('client_type', 50)->nullable();
-            $table->string('client_name', 100)->nullable();
-            $table->string('client_version', 50)->nullable();
+            $table->string('os', 100)->nullable();
+            $table->string('device', 100)->nullable();
+            $table->string('client_type', 100)->nullable();
+            $table->string('client_name', 255)->nullable();
+            $table->string('client_version', 255)->nullable();
             $table->text('useragent')->nullable();
  
             // Geolocation
@@ -40,10 +43,10 @@ return new class extends Migration
 
             // Routing & Subject Model
             $table->string('method', 10)->index();
-            $table->string('event', 50)->nullable();
+            $table->text('event')->nullable();
             $table->text('url')->nullable();
-            $table->string('path')->nullable()->index();
-            $table->string('route')->nullable()->index();
+            $table->text('path')->nullable();
+            $table->text('route')->nullable();
             $table->string('locale', 15)->nullable();
             $table->string('time_zone', 64)->nullable();
             
@@ -51,7 +54,7 @@ return new class extends Migration
             $table->unsignedSmallInteger('status')->index();
             $table->json('request_payload')->nullable();
             $table->json('response_payload')->nullable();
-            $table->unsignedInteger('duration_ms')->nullable();
+            $table->decimal('duration_ms', 10, 2)->nullable();
             $table->decimal('memory_mb', 8, 2)->nullable();
             $table->timestamp('created_at')->useCurrent()->index();
         });
