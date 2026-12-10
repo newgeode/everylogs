@@ -3,6 +3,8 @@
 namespace NewGeode\EveryLogs\Http\Middleware;
 
 
+use Composer\InstalledVersions;
+
 use Illuminate\Http\Request;
 
 use Illuminate\Support\Facades\Log;
@@ -10,17 +12,16 @@ use Illuminate\Support\Str;
 
 use Symfony\Component\HttpFoundation\Response;
 
+
 use Closure;
 use Throwable;
 
 use NewGeode\EveryLogs\Support\IPinfo\IPinfo;
-use NewGeode\EveryLogs\Support\DetectAgent;
 
 use NewGeode\EveryLogs\Models\EveryLogs as EVLModel;
 
 
-class EveryLogs
-{
+class EveryLogs {
 
     /**
      * Handle an incoming request.
@@ -94,11 +95,17 @@ class EveryLogs
             }
 
             $ua = $request->userAgent();
-            $uaForDetection = $ua ?? '';
 
-            $os = DetectAgent::detectOS($uaForDetection, $request->header('Sec-CH-UA-Platform-Version'));
-            $device = DetectAgent::detectDeviceType($uaForDetection);
-            $client = DetectAgent::detectRequestType($uaForDetection);
+            $os = null; $device = null; $client_type = null; $client_name = null; $client_version = null;
+            if(InstalledVersions::isInstalled('newgeode/detectagent')){
+                $da = detect_agent($ua);
+                
+                $os = $da['os'];
+                $device = $da['platform'];
+                $client_type = $da['client']['type'];
+                $client_name = $da['client']['name'];
+                $client_version = $da['client']['version'];
+            }
 
             $request_payload = config('everylogs.log_request_payload', false) ? $this->filteredRequestPayload($request) : null;
             $response_payload = null;
@@ -120,9 +127,9 @@ class EveryLogs
                 'ip_address' => $ip,
                 'os' => $os,
                 'device' => $device,
-                'client_type' => $client['type'],
-                'client_name' => $client['name'],
-                'client_version' => $client['version'],
+                'client_type' => $client_type,
+                'client_name' => $client_name,
+                'client_version' => $client_version,
                 'useragent' => $ua,
 
                 'location' => $location,
